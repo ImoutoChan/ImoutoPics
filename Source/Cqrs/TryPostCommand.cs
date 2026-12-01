@@ -10,7 +10,9 @@ public record TryPost : IRequest;
 
 internal class TryPostHandler : IRequestHandler<TryPost>
 {
-    private readonly int _postEveryHours;
+    private const int MaxAlbumSize = 10;
+
+    private readonly TimeSpan _postInterval;
     private readonly int _niceHoursStart;
     private readonly int _niceHoursEnd;
     private readonly string _targetChat;
@@ -37,7 +39,7 @@ internal class TryPostHandler : IRequestHandler<TryPost>
         _postInfoRepository = postInfoRepository;
         _telegramPreparer = telegramPreparer;
         _logger = logger;
-        _postEveryHours = configuration.GetValue<int>("PostEveryHours");
+        _postInterval = TimeSpan.FromHours(configuration.GetValue<int>("PostEveryHours"));
         _niceHoursStart = configuration.GetValue<int>("NiceHoursStart");
         _niceHoursEnd = configuration.GetValue<int>("NiceHoursEnd");
         _targetChat = configuration.GetRequiredValue<string>("TargetChat");
@@ -45,111 +47,87 @@ internal class TryPostHandler : IRequestHandler<TryPost>
 
     public async Task Handle(TryPost command, CancellationToken ct)
     {
-        var count = _mediaRepository.GetNotPostedCount();
-        var lastPostOn = _postInfoRepository.GetLastPostOn();
-        var now = DateTimeOffset.UtcNow;
-
-        if (count > 9)
-        {
-            var toPost = _mediaRepository.GetNotPosted().Take(10).ToList();
-            await PostNext(toPost, ct);
-
+        var pending = _mediaRepository.GetNotPosted();
+        if (pending.Count == 0)
             return;
-        }
 
-        var timeToPost = now - lastPostOn > TimeSpan.FromHours(_postEveryHours);
+        var history = _postInfoRepository.GetHistory().ToLookup(x => x.Category);
+        var now = DateTimeOffset.UtcNow;
+        var hourInMsc = now.ToOffset(TimeSpan.FromHours(3)).Hour;
+        var isNiceHour = hourInMsc >= _niceHoursStart && hourInMsc < _niceHoursEnd;
 
-        if (timeToPost && IsNiceHour() && count > 0)
+        foreach (var queue in pending.GroupBy(x => x.Category))
         {
-            var toPost = _mediaRepository.GetNotPosted().Take(10).ToList();
-            await PostNext(toPost, ct);
+            ct.ThrowIfCancellationRequested();
+            var batch = queue.OrderBy(x => x.Id).Take(MaxAlbumSize).ToList();
+            var info = history[queue.Key].FirstOrDefault() ?? new PostsInfo { Category = queue.Key };
+            if (batch.Count < MaxAlbumSize && (!isNiceHour || now - info.LastPostedOn <= _postInterval))
+                continue;
+
+            try
+            {
+                await PostNext(batch, info, ct);
+            }
+            catch (Exception ex) when (!ct.IsCancellationRequested)
+            {
+                _logger.LogError(ex, "Unable to post category {Category}", queue.Key);
+            }
         }
     }
 
-    private async Task PostNext(IReadOnlyList<Media> toPost, CancellationToken ct)
+    private async Task PostNext(IReadOnlyList<Media> batch, PostsInfo info, CancellationToken ct)
     {
-        var toDispose = new List<Stream>();
-        
-        var toPostMediaData = toPost
-            .Select(x =>
+        var streams = new List<Stream>();
+        var prepared = new List<(Media Item, InputFileStream File, bool IsVideo)>();
+        try
+        {
+            foreach (var item in batch)
             {
                 try
                 {
-                    var type = GetType(x.Name);
-                    
-                    var file = _fileStorageRepository.Get(x.Name);
-                    
-                    var preparedFile = type == MediaType.Photo
-                        ? _telegramPreparer.Prepare(file.File, file.Size)
-                        : file.File;
-                    
-                    toDispose.Add(preparedFile);
-                    
-                    var name = new FileInfo(x.Name).Name;
-                    InputMediaPhoto? media = new InputMediaPhoto(new InputFileStream(preparedFile, name));
+                    var (file, size) = _fileStorageRepository.Get(item.Name);
+                    streams.Add(file);
 
-                    return (TgMedia: media, MediaMetadata: x);
+                    var isVideo = Path.GetExtension(item.Name).ToLowerInvariant() is ".mp4" or ".webm" or ".swf";
+                    var content = isVideo ? file : _telegramPreparer.Prepare(file, size);
+                    if (content != file)
+                        streams.Add(content);
+
+                    prepared.Add((item, new InputFileStream(content, Path.GetFileName(item.Name)), isVideo));
                 }
-                catch (Exception ex)
+                catch (Exception ex) when (!ct.IsCancellationRequested)
                 {
-                    _logger.LogError(ex, "Unable to post the image {Name}", x.Name);
-                    return (TgMedia: (InputMediaPhoto?)null, MediaMetadata: x);
+                    _logger.LogError(ex, "Unable to prepare {Name}", item.Name);
                 }
-            })
-            .ToList();
+            }
 
-        var album = toPostMediaData
-            .Where(x => x.TgMedia != null)
-            .Select(x => x.TgMedia)
-            .OfType<IAlbumInputMedia>()
-            .ToList();
+            if (prepared.Count == 0)
+                return;
 
-        var messages = await _telegramBotClient.SendMediaGroupAsync(
-            _targetChat, 
-            album, 
-            cancellationToken: ct);
+            Message[] messages;
+            if (prepared.Count == 1)
+            {
+                var (_, file, isVideo) = prepared[0];
+                var message = isVideo
+                    ? await _telegramBotClient.SendVideoAsync(_targetChat, file, cancellationToken: ct)
+                    : await _telegramBotClient.SendPhotoAsync(_targetChat, file, cancellationToken: ct);
+                messages = new[] { message };
+            }
+            else
+            {
+                var album = prepared.Select(x => x.IsVideo
+                    ? (IAlbumInputMedia)new InputMediaVideo(x.File)
+                    : new InputMediaPhoto(x.File));
+                messages = await _telegramBotClient.SendMediaGroupAsync(_targetChat, album, cancellationToken: ct);
+            }
 
-        foreach (var x in toDispose)
-            await x.DisposeAsync();
-
-        for (var i = 0; i < toPostMediaData.Count; i++)
-        {
-            var post = toPostMediaData[i];
-            var message = messages[i];
-            
-            if (post.TgMedia == null)
-                continue;
-
-            _mediaRepository.MarkAsPosted(post.MediaMetadata.Id, message.Chat.Id, message.MessageId);
+            var sent = prepared.Zip(messages, (file, message) => (file.Item, message.Chat.Id, message.MessageId));
+            _postInfoRepository.RecordPost(info, sent.ToList());
         }
-
-        _postInfoRepository.SetPosted();
-
-        foreach (var post in toPostMediaData)
+        finally
         {
-            if (post.TgMedia == null)
-                continue;
-            
-            _fileStorageRepository.Delete(post.MediaMetadata.Name);
+            foreach (var stream in streams)
+                await stream.DisposeAsync();
         }
-    }
-
-    private bool IsNiceHour()
-    {
-        var hourInMsc = DateTimeOffset.UtcNow.ToOffset(TimeSpan.FromHours(3)).Hour;
-        return hourInMsc >= _niceHoursStart && hourInMsc < _niceHoursEnd;
-    }
-    
-    private static MediaType GetType(string path) =>
-        path.EndsWith(".mp4") || path.EndsWith(".webm") || path.EndsWith(".swf")
-            ? MediaType.Video
-            : MediaType.Photo;
-    
-    private enum MediaType
-    {
-        Unknown,
-        Photo,
-        Video
     }
 }
-

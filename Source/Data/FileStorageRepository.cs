@@ -30,17 +30,21 @@ internal class FileStorageRepository : IFileStorageRepository
         await file.DisposeAsync();
 
         var md5 = CalculateMd5(cachedFile);
-        var extension = name.Split('.').Last();
-        var newName = md5 + "." + extension;
+        var newName = Guid.NewGuid().ToString("N") + Path.GetExtension(name);
 
         var newFile = new FileInfo(Path.Combine("idata", "files", newName));
         newFile.Directory?.Create();
         
-        if (newFile.Exists)
-            return (newFile.FullName, md5);
-
-        await using var write = newFile.Create();
-        await cachedFile.CopyToAsync(write, ct);
+        try
+        {
+            await using var write = newFile.Create();
+            await cachedFile.CopyToAsync(write, ct);
+        }
+        catch
+        {
+            newFile.Delete();
+            throw;
+        }
 
         return (newFile.FullName, md5);
     }

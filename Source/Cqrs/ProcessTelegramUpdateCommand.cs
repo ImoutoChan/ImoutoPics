@@ -39,7 +39,7 @@ internal class ProcessTelegramUpdateCommandHandler : IRequestHandler<ProcessTele
                 return;
 
             var count = _mediaRepository.GetNotPostedCount();
-            var lastPostOn = _postInfoRepository.GetLastPostOn();
+            var lastPostOn = _postInfoRepository.GetHistory().Select(x => x.LastPostedOn).DefaultIfEmpty().Max();
 
             await _telegramBotClient.SendTextMessageAsync(
                 message.Chat, 

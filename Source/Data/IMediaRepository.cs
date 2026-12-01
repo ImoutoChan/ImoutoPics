@@ -8,9 +8,7 @@ public interface IMediaRepository
     
     Media? GetByName(string fullFileName);
     
-    void Add(string name, string md5);
-
-    void MarkAsPosted(int id, long chatId, int messageId);
+    bool TryAdd(string name, string md5, string? category);
     
     int GetNotPostedCount();
 }

@@ -5,6 +5,7 @@ namespace ImoutoPicsBot.Data;
 
 internal class MediaRepository : IMediaRepository
 {
+    private readonly object _addLock = new();
     private readonly ILiteDatabase _database;
 
     public MediaRepository(ILiteDatabase database) => _database = database;
@@ -30,38 +31,23 @@ internal class MediaRepository : IMediaRepository
         return collection.Query().Where(x => !x.IsPosted).Count();
     }
 
-    public void Add(string name, string md5)
+    public bool TryAdd(string name, string md5, string? category)
     {
-        var newMedia = new Media
+        var collection = GetCollection();
+        lock (_addLock)
         {
-            Name = name,
-            Md5 = md5,
-            IsPosted = false,
-            PostedChat = null,
-            PostedMessageId = null,
-            AddedOn = DateTimeOffset.UtcNow,
-            PostedOn = null
-        };
+            if (collection.Find(x => x.Md5 == md5).Any(x => x.Category == category))
+                return false;
 
-        var collection = GetCollection();
-
-        var existingMedia = collection.Query().Where(x => x.Md5 == md5).FirstOrDefault();
-        if (existingMedia != null)
-            return;
-
-        collection.Insert(newMedia);
-    }
-
-    public void MarkAsPosted(int id, long chatId, int messageId)
-    {
-        var collection = GetCollection();
-
-        var item = collection.Query().Where(x => x.Id == id).FirstOrDefault();
-        item.IsPosted = true;
-        item.PostedChat = chatId;
-        item.PostedMessageId = messageId;
-        item.PostedOn = DateTimeOffset.UtcNow;
-        collection.Update(item);
+            collection.Insert(new Media
+            {
+                Name = name,
+                Md5 = md5,
+                Category = category,
+                AddedOn = DateTimeOffset.UtcNow
+            });
+            return true;
+        }
     }
 
     private ILiteCollection<Media> GetCollection() => _database.GetCollection<Media>("media");

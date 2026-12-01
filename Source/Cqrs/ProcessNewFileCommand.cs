@@ -2,33 +2,31 @@ using ImoutoPicsBot.Data;
 
 namespace ImoutoPicsBot.Cqrs;
 
-public record ProcessNewFileCommand(Stream File, string Filename) : IRequest;
+public record ProcessNewFileCommand(Stream File, string Filename, string? Category = null) : IRequest;
 
 internal class ProcessNewFileCommandHandler : IRequestHandler<ProcessNewFileCommand>
 {
     private readonly IMediaRepository _mediaRepository;
     private readonly IFileStorageRepository _fileStorageRepository;
-    private readonly IMediator _mediator;
-    private readonly ITelegramBotClient _telegramBotClient;
 
-    public ProcessNewFileCommandHandler(
-        ITelegramBotClient telegramBotClient,
-        IMediator mediator,
-        IMediaRepository mediaRepository,
-        IFileStorageRepository fileStorageRepository)
+    public ProcessNewFileCommandHandler(IMediaRepository mediaRepository, IFileStorageRepository fileStorageRepository)
     {
-        _telegramBotClient = telegramBotClient;
-        _mediator = mediator;
         _mediaRepository = mediaRepository;
         _fileStorageRepository = fileStorageRepository;
     }
 
     public async Task Handle(ProcessNewFileCommand command, CancellationToken ct)
     {
-        var file = command.File;
-        var name = command.Filename;
-
-        var savedFile = await _fileStorageRepository.Save(file, name, ct);
-        _mediaRepository.Add(savedFile.LocalFileName, savedFile.Md5);
+        var savedFile = await _fileStorageRepository.Save(command.File, command.Filename, ct);
+        var added = false;
+        try
+        {
+            added = _mediaRepository.TryAdd(savedFile.LocalFileName, savedFile.Md5, command.Category);
+        }
+        finally
+        {
+            if (!added)
+                _fileStorageRepository.Delete(savedFile.LocalFileName);
+        }
     }
 }

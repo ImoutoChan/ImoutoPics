@@ -6,6 +6,8 @@ public class Media
 
     public string Name { get; set; } = default!;
 
+    public string? Category { get; set; }
+
     public string Md5 { get; set; } = default!;
     
     public bool IsPosted { get; set; }

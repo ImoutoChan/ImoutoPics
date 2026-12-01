@@ -9,31 +9,32 @@ internal class PostInfoRepository : IPostInfoRepository
 
     public PostInfoRepository(ILiteDatabase database) => _database = database;
 
+    public IReadOnlyCollection<PostsInfo> GetHistory() => GetCollection().FindAll().ToList();
 
-    public DateTimeOffset GetLastPostOn()
+    public void RecordPost(PostsInfo info, IReadOnlyCollection<(Media Media, long ChatId, int MessageId)> sent)
     {
-        var collection = GetCollection();
-
-        return collection.Query().FirstOrDefault()?.LastPostedOn ?? DateTimeOffset.MinValue;
-    }
-
-    public void SetPosted()
-    {
-        var collection = GetCollection();
-
-        var found = collection.Query().FirstOrDefault();
-
-        if (found == null)
+        var postedOn = DateTimeOffset.UtcNow;
+        _database.BeginTrans();
+        try
         {
-            collection.Insert(new PostsInfo()
+            var media = _database.GetCollection<Media>("media");
+            foreach (var (item, chatId, messageId) in sent)
             {
-                LastPostedOn = DateTimeOffset.UtcNow
-            });
+                item.IsPosted = true;
+                item.PostedOn = postedOn;
+                item.PostedChat = chatId;
+                item.PostedMessageId = messageId;
+                media.Update(item);
+            }
+
+            info.LastPostedOn = postedOn;
+            GetCollection().Upsert(info);
+            _database.Commit();
         }
-        else
+        catch
         {
-            found.LastPostedOn = DateTimeOffset.UtcNow;
-            collection.Update(found);
+            _database.Rollback();
+            throw;
         }
     }
 

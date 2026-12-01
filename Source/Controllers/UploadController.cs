@@ -20,7 +20,10 @@ public class UploadController : ControllerBase
     }
 
     [HttpPost]
-    public async Task Post(IEnumerable<IFormFile> files, [FromQuery] string security)
+    public async Task Post(
+        IEnumerable<IFormFile> files,
+        [FromQuery] string security,
+        [FromQuery] string? category = null)
     {
         if (_securityString == "" || security != _securityString)
         {
@@ -34,11 +37,13 @@ public class UploadController : ControllerBase
             return;
         }
         
+        category = string.IsNullOrWhiteSpace(category) ? null : category.Trim();
+
         foreach (var file in files)
         {
             try
             {
-                await _mediator.Send(new ProcessNewFileCommand(file.OpenReadStream(), file.FileName));
+                await _mediator.Send(new ProcessNewFileCommand(file.OpenReadStream(), file.FileName, category));
             }
             catch (Exception e)
             {

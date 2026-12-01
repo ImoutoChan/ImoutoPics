@@ -1,8 +1,10 @@
+using ImoutoPicsBot.Data.Models;
+
 namespace ImoutoPicsBot.Data;
 
 public interface IPostInfoRepository
 {
-    DateTimeOffset GetLastPostOn();
+    IReadOnlyCollection<PostsInfo> GetHistory();
 
-    void SetPosted();
+    void RecordPost(PostsInfo info, IReadOnlyCollection<(Media Media, long ChatId, int MessageId)> sent);
 }

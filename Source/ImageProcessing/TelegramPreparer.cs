@@ -23,7 +23,6 @@ internal class TelegramPreparer : ITelegramPreparer
             var output = new MemoryStream();
             resized.JpegsaveStream(output);
             output.Seek(0, SeekOrigin.Begin);
-            input.Dispose();
             return output;
         }
 

@@ -58,7 +58,7 @@ public class Startup
         var connectionString = $"Filename={file.FullName};Mode=Shared";
         services.AddSingleton<ILiteDatabase>(x => new LiteDatabase(connectionString));
         services.AddTransient<IPostInfoRepository, PostInfoRepository>();
-        services.AddTransient<IMediaRepository, MediaRepository>();
+        services.AddSingleton<IMediaRepository, MediaRepository>();
         services.AddTransient<IFileStorageRepository, FileStorageRepository>();
         services.AddTransient<ITelegramPreparer, TelegramPreparer>();
     }
